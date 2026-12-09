@@ -1,8 +1,3 @@
-; Left Alt alone: IME off (A). Right Alt alone: IME on (あ). Same keys as
-; alt-ime-ahk, plus VK_IME_OFF / VK_IME_ON: Chromium-based apps (Chrome,
-; VS Code, Slack...) do not pass the IMM32 open/close change on to the IME,
-; but the keys do reach it (key_event_sink.rs).
-; Needs AutoHotkey v2.
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 InstallKeybdHook
@@ -22,11 +17,12 @@ InstallKeybdHook
 }
 
 SetIme(open) {
+    ; Chromium-based apps (Chrome, VS Code, Slack...) do not pass the IMM32
+    ; open/close change on to the IME, but VK_IME_ON / VK_IME_OFF do reach it.
     Send open ? "{vk16}" : "{vk1A}"
     hwnd := FocusedWindow()
     if !hwnd
         return
-    ; WM_IME_CONTROL, IMC_SETOPENSTATUS
     try SendMessage 0x283, 0x006, open, DllCall("imm32\ImmGetDefaultIMEWnd", "Ptr", hwnd, "Ptr")
 }
 

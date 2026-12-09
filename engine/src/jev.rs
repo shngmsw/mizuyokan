@@ -9,12 +9,9 @@ use thiserror::Error;
 #[derive(Debug, Clone)]
 pub struct JevConfig {
     pub api_key: String,
-    /// Default: https://api.typesafe.ai/v1/systemone
     pub endpoint: String,
     /// Pinned so that probability thresholds do not drift with `jev-latest`.
     pub model: String,
-    /// Called synchronously from the TSF thread when the user presses Space,
-    /// so a slow network must fall back to the offline reading instead of blocking input.
     pub timeout: Duration,
 }
 
@@ -50,8 +47,6 @@ pub struct JevClient {
     cfg: JevConfig,
 }
 
-/// Shared across calls so the TLS connection to the gateway is reused;
-/// a fresh handshake costs a few hundred milliseconds on every Space.
 fn agent(timeout: Duration) -> ureq::Agent {
     static AGENTS: LazyLock<Mutex<HashMap<Duration, ureq::Agent>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -90,7 +85,6 @@ impl JevClient {
     /// Probability that `word` (lowercase, as committed through the IME) is a
     /// real English word or an established technical term / abbreviation,
     /// rather than a typo, key mashing or a fragment of Japanese romaji.
-    /// Used to decide whether the IME should learn the word.
     pub fn real_word_probability(&self, word: &str) -> Result<f64, JevError> {
         if self.cfg.api_key.is_empty() {
             return Err(JevError::MissingKey);
@@ -110,7 +104,6 @@ impl JevClient {
         Ok(probs[0])
     }
 
-    /// One "choice" question; returns one probability per option, in order.
     fn ask_choice(
         &self,
         key: &str,
@@ -228,7 +221,6 @@ mod tests {
                 "probabilities": { "o0": 0.9, "o1": 0.1 } } }
         });
         assert_eq!(parse_choice_for(&response, WORD_QUESTION, 2).unwrap(), vec![0.9, 0.1]);
-        // The reading question's answer is not taken for the word question.
         assert!(parse_choice_for(&response, QUESTION, 2).is_err());
     }
 }

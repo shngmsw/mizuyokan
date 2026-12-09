@@ -1,10 +1,3 @@
-//! Ask Jev in the background while the user is still typing, so the answer is
-//! usually ready by the time Space is pressed (Jev itself takes ~0.5 s).
-//!
-//! Options are rendered offline (kana, no kanji): the kana-kanji converter holds
-//! the live composition and must not be touched from another thread, and
-//! telling English from romaji does not need kanji.
-
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Condvar, LazyLock, Mutex, RwLock},
@@ -51,8 +44,6 @@ impl State {
         self.in_flight.remove(raw);
     }
 
-    /// Remember a successful judgement. Failures are not cached so a later
-    /// keystroke can retry once the API is healthy again.
     fn store_chosen(&mut self, raw: String, segments: Vec<Segment>) {
         self.in_flight.remove(&raw);
         if self
@@ -73,17 +64,11 @@ impl State {
 pub struct Prefetcher {
     state: Mutex<State>,
     ready: Condvar,
-    /// English words confirmed by past commits; treated like the built-in lexicon.
     learned: RwLock<HashSet<String>>,
-    /// Candidates committed fewer than [`LEARN_AFTER_COMMITS`] times.
     sightings: Mutex<HashMap<String, usize>>,
-    /// Words Jev judged not to be real; never counted or asked about again.
     rejected: RwLock<HashSet<String>>,
-    /// Words due for learning whose check is running (or about to run).
     vetting: Mutex<HashSet<String>>,
-    /// Words the user keeps turning down; never English in lowercase.
     blocked: RwLock<HashSet<String>>,
-    /// Escapes so far of words not blocked yet.
     unwanted: Mutex<HashMap<String, usize>>,
 }
 
@@ -330,7 +315,6 @@ impl Prefetcher {
         out
     }
 
-    /// Cached judgements were made with other words; judge again.
     fn forget_judgements(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.done.clear();
@@ -447,7 +431,6 @@ impl Prefetcher {
         }
     }
 
-    /// The longest judged prefix of `raw`: its byte length and segmentation.
     fn judged_prefix(&self, raw: &str) -> Option<(usize, Vec<Segment>)> {
         let state = self.state.lock().ok()?;
         let boundaries: Vec<usize> = raw
@@ -467,11 +450,6 @@ impl Prefetcher {
         Some((end, segments))
     }
 
-    /// Whether the letters typed after a judged prefix take its final English
-    /// word's closing consonant into a kana syllable ("att" judged English,
-    /// then "a": あった). The old judgement no longer describes the buffer.
-    /// Known words longer than three letters and capitalized words keep it
-    /// ("review|onegai", "Notion|ni").
     fn outgrown(&self, segments: &[Segment], rest: &str) -> bool {
         let Some(last) = segments.last().filter(|s| s.kind == SegmentKind::En) else {
             return false;
@@ -547,7 +525,6 @@ impl Prefetcher {
     }
 }
 
-/// Set `set` to `words` (at most MAX_LEARNED); whether it changed.
 fn replace(set: &RwLock<HashSet<String>>, words: impl IntoIterator<Item = String>) -> bool {
     let new: HashSet<String> = words.into_iter().take(MAX_LEARNED).collect();
     let Ok(mut set) = set.write() else {
@@ -615,8 +592,6 @@ mod tests {
             p.judge_now("gitpullshitara", none.as_ref()),
             Judgement::Failed
         );
-        // A failure must not stick: the next wait reports "never requested"
-        // so the IME can fall back to plain azooKey and retry later.
         assert_eq!(p.wait("gitpullshitara", Duration::ZERO), None);
     }
 
@@ -638,7 +613,6 @@ mod tests {
         assert_eq!(p.confirmed("gitpullshitara"), None);
     }
 
-    /// As if Jev had picked the all-Japanese reading of `raw`.
     fn judged_japanese(p: &Prefetcher, raw: &str) {
         p.state
             .lock()
@@ -649,25 +623,19 @@ mod tests {
     #[test]
     fn live_shows_offline_english_until_jev_answers() {
         let p = leak();
-        // Nothing judged yet: the offline guess instead of garbled kana.
         assert_eq!(render_offline(&p.live("gitpullshitara").unwrap()), "git pullしたら");
-        // Offline Japanese stays plain azooKey.
         assert_eq!(p.live("sukoshimatte"), None);
 
-        // Jev said the start is Japanese: offline English inside it is not shown…
         judged_japanese(p, "gitpu");
         assert_eq!(p.live("gitpullshitara"), None);
-        // …but English typed after the judged part is.
         judged_japanese(p, "kyouha");
         let shown = p.live("kyouhagitpull").unwrap();
         assert_eq!(shown.last().unwrap().kind, SegmentKind::En);
 
-        // A judgement with English is used as before.
         p.judge_now("gitpullshi", prefer_english().as_ref());
         assert_eq!(p.live("gitpullshitara"), p.confirmed("gitpullshitara"));
     }
 
-    /// As if Jev had picked English for all of `raw`.
     fn judged_english(p: &Prefetcher, raw: &str) {
         let segments = vec![Segment { kind: SegmentKind::En, raw: raw.into(), surface: raw.into() }];
         p.state.lock().unwrap().store_chosen(raw.to_string(), segments);
@@ -676,7 +644,6 @@ mod tests {
     #[test]
     fn outgrown_english_prefix_is_dropped() {
         let p = leak();
-        // "att" judged English, then "a": not "attあ" but plain azooKey (あった).
         judged_english(p, "att");
         assert_eq!(p.confirmed("atta"), None);
         assert_eq!(p.live("atta"), None);
@@ -686,10 +653,8 @@ mod tests {
         assert_eq!(p.live("kitte"), None);
         judged_english(p, "mot");
         assert_eq!(p.live("motto"), None);
-        // English that the next letters do not continue is kept.
         judged_english(p, "git");
         assert_eq!(render_offline(&p.live("gitpull").unwrap())[..3], *"git");
-        // Known words and capitalized words keep their judgement ("review|o…").
         judged_english(p, "review");
         assert!(p.confirmed("reviewonegai").is_some());
         judged_english(p, "Att");
@@ -718,7 +683,6 @@ mod tests {
         assert!(p.sight(w("figma")).is_empty(), "already learned");
     }
 
-    /// A stub Jev word check that answers `p` and records what it was asked.
     fn stub_check(p: Option<f64>) -> (Arc<WordCheck>, Arc<Mutex<Vec<String>>>) {
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let record = asked.clone();
@@ -744,7 +708,6 @@ mod tests {
         assert_eq!(vetted.learned, vec!["kubectl".to_string()]);
         assert!(vetted.rejected.is_empty() && vetted.retry.is_empty());
         assert!(p.learned().contains("kubectl"));
-        // Later commits neither count nor ask again.
         assert!(p.sight(["kubectl".to_string()]).is_empty());
         assert!(p.sight(["kubectl".to_string()]).is_empty());
         assert_eq!(asked.lock().unwrap().len(), 1);
@@ -765,7 +728,6 @@ mod tests {
         }
         assert!(p.undecided(["okik".to_string()]).is_empty());
         assert_eq!(asked.lock().unwrap().len(), 1, "asked only once");
-        // A rejection recorded in the file counts too.
         p.note_rejected(["dstry".to_string()]);
         assert!(p.sight(["dstry".to_string()]).is_empty());
         assert!(p.sight(["dstry".to_string()]).is_empty());
@@ -778,7 +740,6 @@ mod tests {
         assert_eq!(p.vet(commit_twice(p, "figma"), check.as_ref(), 0.7).learned, vec!["figma".to_string()]);
         let (check, _) = stub_check(Some(0.7));
         assert_eq!(p.vet(commit_twice(p, "slack"), check.as_ref(), 0.8).rejected, vec!["slack".to_string()]);
-        // A broken setting (NaN) asks for certainty.
         let (check, _) = stub_check(Some(0.99));
         assert_eq!(p.vet(commit_twice(p, "npm"), check.as_ref(), f64::NAN).rejected, vec!["npm".to_string()]);
     }
@@ -794,13 +755,11 @@ mod tests {
         assert!(!p.learned().contains("docker"));
         assert!(!p.rejected().contains("docker"));
         assert_eq!(asked.lock().unwrap().len(), 1);
-        // The next commit makes it due again, and a working Jev can learn it.
         let due = p.sight(["docker".to_string()]);
         assert_eq!(due, vec!["docker".to_string()]);
         let (check, _) = stub_check(Some(0.9));
         assert_eq!(p.vet(due, check.as_ref(), LEARN_THRESHOLD_DEFAULT).learned, vec!["docker".to_string()]);
 
-        // No usable Jev at all (no key, circuit open): postponed the same way.
         let due = commit_twice(p, "github");
         p.postpone(due);
         assert!(!p.learned().contains("github"));
@@ -812,7 +771,6 @@ mod tests {
         let p = leak();
         let due = commit_twice(p, "pc");
         assert_eq!(due.len(), 1);
-        // Committed again while the check runs: not due a second time.
         assert!(p.sight(["pc".to_string()]).is_empty());
         assert!(p.sight(["pc".to_string()]).is_empty());
     }
@@ -849,7 +807,6 @@ mod tests {
         assert_eq!(p.disown(["put".to_string()]).blocked, vec!["put".to_string()]);
         assert!(!p.lexicon().is_en("put"));
         assert!(p.undecided(["put".to_string()]).is_empty());
-        // Already blocked: nothing more to record.
         assert_eq!(p.disown(["put".to_string()]), Disowned::default());
     }
 
@@ -874,14 +831,13 @@ mod tests {
     #[test]
     fn changing_words_drops_cached_judgements() {
         let p = leak();
-        // Always answers, whatever the options: a failed judgement is not cached.
         let first: Arc<Judge> = Arc::new(|_: &str, _: &[String]| Some(0));
         p.judge_now("gitpullshi", first.as_ref());
         assert!(p.wait("gitpullshi", Duration::ZERO).is_some());
         p.set_blocked(["pull".to_string()]);
         assert_eq!(p.wait("gitpullshi", Duration::ZERO), None);
         p.judge_now("gitpullshi", first.as_ref());
-        p.set_blocked(["pull".to_string()]); // unchanged: the cache stays
+        p.set_blocked(["pull".to_string()]);
         assert!(p.wait("gitpullshi", Duration::ZERO).is_some());
     }
 
@@ -901,7 +857,6 @@ mod tests {
         };
         assert_eq!(segments[0].raw, "Figma");
         assert_eq!(p.segment("figmanodezain")[0].kind, SegmentKind::En);
-        // Often nothing else is plausible and Jev is not even asked.
         let options = seen.lock().unwrap().clone();
         if let Some(first) = options.first() {
             assert!(first.starts_with("Figmaの"));

@@ -1,7 +1,3 @@
-# Swap the IME DLLs of an installed azooKey-Windows with the mizuyokan build.
-#   ./scripts/install-dev-dll.ps1            # build (release) and install
-#   ./scripts/install-dev-dll.ps1 -Restore   # put back the DLLs from the official installer
-#
 # Requires azooKey-Windows v0.1.0-alpha1 installed via azookey-setup.exe.
 # Between that release and the pinned upstream commit only the client DLL changed,
 # so the installed server / launcher / UI stay compatible.
@@ -44,7 +40,6 @@ foreach ($t in $Targets) {
   $dest = Join-Path $App $t.Name
   $original = "$dest.original"
 
-  # Keep the installer's DLL once so -Restore always has something to go back to.
   if (-not (Test-Path $original)) { Copy-Item $dest $original }
 
   $src = if ($Restore) { $original } else { $t.Built }

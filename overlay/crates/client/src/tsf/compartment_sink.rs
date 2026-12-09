@@ -90,7 +90,6 @@ impl TextServiceFactory {
         Ok(())
     }
 
-    /// Switch to `target`, ending any composition first. No-op if already there.
     pub fn switch_input_mode(&self, target: InputMode) -> Result<()> {
         if IMEState::get()?.input_mode == target {
             return Ok(());

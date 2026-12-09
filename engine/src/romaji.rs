@@ -1,5 +1,3 @@
-//! Minimal romaji → hiragana (IME-style leftover latin kept).
-
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 
@@ -50,7 +48,6 @@ static MAP: Lazy<HashMap<&'static str, &'static str>> = Lazy::new(|| {
         ("hh", "っh"),
         ("ff", "っf"),
         ("jj", "っj"),
-        // Not rr/yy/ww/vv/mm: those make English (review, pull…) look like Japanese.
         ("tc", "っc"),
         ("fa", "ふぁ"),
         ("fi", "ふぃ"),
@@ -200,8 +197,6 @@ fn to_katakana_str(s: &str) -> String {
         .collect()
 }
 
-/// Romaji → kana, reporting which input positions could not be read as romaji.
-/// Non-ASCII input is passed through untouched.
 pub(crate) fn scan(romaji: &str) -> (String, Vec<usize>) {
     let lower: Vec<char> = romaji.to_lowercase().chars().collect();
     let mut i = 0;
@@ -214,7 +209,6 @@ pub(crate) fn scan(romaji: &str) -> (String, Vec<usize>) {
             }
             let slice: String = lower[i..i + len].iter().collect();
             if let Some(kana) = MAP.get(slice.as_str()) {
-                // "kk" style: emit っ and keep the consonant for the next syllable
                 if kana.starts_with('っ') && kana.chars().count() > 1 {
                     out.push('っ');
                     i += 1;
@@ -225,7 +219,6 @@ pub(crate) fn scan(romaji: &str) -> (String, Vec<usize>) {
                 continue 'outer;
             }
         }
-        // lone n before a consonant → ん
         if lower[i] == 'n' && i + 1 < lower.len() && !"aiueoy".contains(lower[i + 1]) {
             out.push('ん');
             i += 1;
@@ -240,7 +233,6 @@ pub(crate) fn scan(romaji: &str) -> (String, Vec<usize>) {
     (out, leftovers)
 }
 
-/// Convert romaji with IME leftover (incomplete trailing latin kept).
 pub fn to_ime_kana(romaji: &str, prefer_katakana: bool) -> String {
     let (out, _) = scan(romaji);
     if prefer_katakana {
@@ -250,10 +242,6 @@ pub fn to_ime_kana(romaji: &str, prefer_katakana: bool) -> String {
     }
 }
 
-/// Positions of letters that cannot be read as romaji, ignoring a trailing
-/// consonant run of up to two letters (a syllable still being typed, "…tenk").
-/// Japanese typed in romaji almost never has any; English words usually do
-/// ("pull", "review", "kubernetes").
 pub fn hard_leftovers(romaji: &str) -> Vec<usize> {
     let chars: Vec<char> = romaji.chars().collect();
     let pending = chars
@@ -262,7 +250,6 @@ pub fn hard_leftovers(romaji: &str) -> Vec<usize> {
         .take_while(|c| c.is_ascii_alphabetic() && !"aiueo".contains(c.to_ascii_lowercase()))
         .count()
         .min(2);
-    // Or the start of a longer romaji key ("…lts" of "ltsu").
     let lower: Vec<char> = romaji.to_lowercase().chars().collect();
     let key_start = (1..=3.min(lower.len()))
         .filter(|&k| {

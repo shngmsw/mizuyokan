@@ -1,12 +1,3 @@
-# Store the Jev (AI gateway) API key for mizuyokan, encrypted with DPAPI for the current user.
-#   ./scripts/set-jev-key.ps1 -OpRef "op://Private/Lolipop AI Gateway/credential"   # from 1Password CLI
-#   ./scripts/set-jev-key.ps1                                                      # prompt (hidden input)
-#   ./scripts/set-jev-key.ps1 -Test                                                # call Jev once with the stored key
-#   ./scripts/set-jev-key.ps1 -Remove                                              # back to plain azooKey
-#
-# The key is never printed or written in plain text. Settings live in
-# %APPDATA%\Azookey\mizuyokan.json next to azooKey's own settings.json.
-
 param(
   [string]$OpRef,
   [switch]$Test,
@@ -64,7 +55,6 @@ if ($Test) {
       }
     }
   } | ConvertTo-Json -Depth 6
-  # The first call includes the TLS handshake; later ones show the warm latency the IME sees.
   foreach ($i in 1..3) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $resp = Invoke-RestMethod -Method Post -Uri $endpoint -Body ([Text.Encoding]::UTF8.GetBytes($body)) `

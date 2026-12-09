@@ -1,11 +1,3 @@
-//! Accuracy of the English / Japanese split on a fixed set of typed buffers.
-//!
-//!   cargo test --test eval -- --nocapture                  # offline + option coverage
-//!   $env:JEV_API_KEY = "..."; cargo test --test eval jev -- --ignored --nocapture
-//!
-//! "offline" is the segmentation shown without Jev; "options" counts cases where
-//! the intended split is among the alternatives Jev chooses from (Jev's ceiling).
-
 use std::time::{Duration, Instant};
 
 use mizuyokan_engine::{
@@ -115,8 +107,6 @@ fn offline_and_options() {
         });
         if case.english.iter().all(|&e| !e) {
             japanese_kept.add(got.iter().all(|&e| !e), || show(&case.raw, &got));
-            // Every keystroke on the way: Jev must not even be offered English
-            // for a Japanese word being typed ("att" before "atta").
             let chars: Vec<char> = case.raw.chars().collect();
             let offered = (2..=chars.len()).find_map(|k| {
                 let prefix: String = chars[..k].iter().collect();
@@ -133,13 +123,9 @@ fn offline_and_options() {
     japanese_kept.report("japanese kept japanese (offline)");
     japanese_prefixes.report("japanese never offered as english while typing");
 
-    // Regression floors: raise them when the numbers improve.
     assert!(offline.hit >= 62, "offline accuracy dropped");
     assert!(options.hit >= 93, "option coverage dropped");
-    // Misses left: get/set/ok (known short words, still Jev's call) and "purogurammi".
     assert!(japanese_prefixes.hit >= 33, "English offered for Japanese being typed");
-    // "purogurammingu": mm is not read as っ on purpose (see romaji.rs), so
-    // this one stays a known miss.
     assert!(japanese_kept.hit + 1 >= japanese_kept.total, "Japanese read as English offline");
 }
 
@@ -154,7 +140,6 @@ fn jev() {
         model: std::env::var("JEV_MODEL").unwrap_or_else(|_| "typesafe/jev-latest".into()),
         timeout: Duration::from_secs(5),
     });
-    // (want, option masks, probabilities) per case; policies are replayed below.
     let mut runs: Vec<(Case, Vec<Vec<bool>>, Vec<f64>)> = Vec::new();
     let mut latencies = Vec::new();
     let mut failed = 0;
@@ -187,7 +172,6 @@ fn jev() {
             .map(|(i, _)| i)
             .unwrap_or(0)
     };
-    // Follow Jev only when it is at least this sure; otherwise keep the offline best (option 0).
     for threshold in [0.0, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9] {
         let hit = runs
             .iter()

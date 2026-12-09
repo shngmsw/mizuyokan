@@ -1,11 +1,3 @@
-//! mizuyokan: Jev-assisted mixed Japanese / English conversion on top of azooKey.
-//!
-//! Typing behaves like azooKey's live conversion. Jev judges the raw buffer in
-//! the background; spans it considers English are fed to azooKey as full-width
-//! letters, which azooKey leaves unconverted, and shown back as typed. So the
-//! live preview, Space candidates and commits all keep English words intact.
-//! Without an API key nothing here runs and the IME is plain azooKey.
-
 use std::{
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
@@ -28,17 +20,9 @@ const SETTINGS_FILENAME: &str = "mizuyokan.json";
 /// English words learned from commits, one per line. Shared by every app
 /// that loads the IME; each process appends what it learns.
 const WORDS_FILENAME: &str = "mizuyokan_words.txt";
-/// Learned words the user turned down, one per line: never learned again.
-/// Words not known to be English (commit counts, words Jev turned down) are
-/// kept in memory only, so romaji and typos are never written to disk.
 const REJECTED_FILENAME: &str = "mizuyokan_words_rejected.txt";
-/// Words turned down by going back to the all-Japanese reading often
-/// enough, one per line: never English when typed in lowercase.
 const BLOCKED_FILENAME: &str = "mizuyokan_words_blocked.txt";
-/// Such escapes of words not blocked yet, one line per escape.
 const UNWANTED_FILENAME: &str = "mizuyokan_words_unwanted.txt";
-/// Defaults match karukan's idea of adaptive degrade: a few bad calls and we
-/// stop waiting on the enhancement layer so typing stays on plain azooKey.
 const JEV_FAIL_THRESHOLD_DEFAULT: u32 = 3;
 const JEV_COOLDOWN_DEFAULT: Duration = Duration::from_secs(60);
 
@@ -48,22 +32,14 @@ const JEV_COOLDOWN_DEFAULT: Duration = Duration::from_secs(60);
 #[serde(default)]
 pub struct Settings {
     pub enable: bool,
-    /// API key encrypted with DPAPI (CurrentUser), base64. Written by scripts/set-jev-key.ps1.
     pub jev_api_key_dpapi: String,
     pub jev_model: String,
     pub jev_endpoint: String,
     pub jev_timeout_ms: u64,
-    /// Consecutive API / timeout failures before Jev is paused (karukan-style degrade).
     pub jev_fail_threshold: u32,
-    /// How long to stay on plain azooKey after the threshold is hit (ms).
     pub jev_cooldown_ms: u64,
-    /// Append decisions to mizuyokan.log. Off by default: the log contains typed text.
     pub debug_log: bool,
-    /// Remember committed English words (mizuyokan_words.txt) so they are
-    /// recognised offline next time.
     pub learn_words: bool,
-    /// A word is learned only when Jev puts the probability that it is a real
-    /// English word / technical term at or above this (0.0 - 1.0).
     pub learn_word_threshold: f64,
 }
 
@@ -131,9 +107,6 @@ impl Default for Loaded {
     }
 }
 
-/// mizuyokan.json as seen by this process. Consulted on every keystroke, so
-/// the file is only re-read (and the key only decrypted) when it changes.
-/// A missing or broken file must never take down the host application.
 fn loaded() -> Loaded {
     static CACHE: LazyLock<Mutex<Option<(SystemTime, Loaded)>>> =
         LazyLock::new(|| Mutex::new(None));
@@ -178,7 +151,6 @@ fn loaded() -> Loaded {
     loaded
 }
 
-/// Jev configuration, or `None` for plain azooKey.
 fn jev_config() -> Option<JevConfig> {
     loaded().config
 }
@@ -223,7 +195,6 @@ impl Circuit {
             if Instant::now() < until {
                 return false;
             }
-            // Cooldown over: allow a probe call.
             self.open_until = None;
             self.failures = 0;
         }
@@ -254,7 +225,6 @@ fn circuit() -> std::sync::MutexGuard<'static, Circuit> {
     CIRCUIT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Active Jev config when the circuit is closed. `None` means plain azooKey.
 fn jev_ready() -> Option<JevConfig> {
     let config = jev_config()?;
     if !circuit().usable() {
@@ -274,8 +244,6 @@ fn note_jev_failure(reason: &str) {
     debug_log!("jev failure ({reason}): falling back to plain azooKey");
 }
 
-/// Jev judge that trips the circuit on API errors so background prefetch
-/// failures also switch the IME to plain azooKey after a few tries.
 fn monitored_judge(config: JevConfig) -> std::sync::Arc<mizuyokan_engine::Judge> {
     let inner = jev_judge(config);
     std::sync::Arc::new(move |raw: &str, options: &[String]| match inner(raw, options) {
@@ -290,8 +258,6 @@ fn monitored_judge(config: JevConfig) -> std::sync::Arc<mizuyokan_engine::Judge>
     })
 }
 
-/// Jev "is this a real word?" check for learning; API errors count towards
-/// the circuit breaker like any other Jev call.
 fn monitored_word_check(config: JevConfig) -> std::sync::Arc<mizuyokan_engine::WordCheck> {
     let inner = jev_word_check(config);
     std::sync::Arc::new(move |word: &str| match inner(word) {
@@ -346,7 +312,6 @@ fn unwanted_path() -> Option<PathBuf> {
     Settings::path().map(|p| p.with_file_name(UNWANTED_FILENAME))
 }
 
-/// The file's text when it changed since the last call for the same `seen` (by mtime).
 fn read_if_changed(path: Option<PathBuf>, seen: &Mutex<Option<SystemTime>>) -> Option<String> {
     let path = path?;
     let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
@@ -364,10 +329,6 @@ fn file_words(text: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|w| !w.is_empty())
 }
 
-/// Pull in word lists (and counts) other processes, or the user, changed
-/// since the last look. Learned and blocked words replace what is in memory,
-/// so lines deleted from those files are forgotten. Learned words are taken
-/// as they are, without today's `words_to_learn` rules.
 fn load_learned() {
     static WORDS_SEEN: LazyLock<Mutex<Option<SystemTime>>> = LazyLock::new(|| Mutex::new(None));
     static REJECTED_SEEN: LazyLock<Mutex<Option<SystemTime>>> = LazyLock::new(|| Mutex::new(None));
@@ -406,8 +367,6 @@ fn append_lines(path: Option<PathBuf>, words: &[String]) {
     }
 }
 
-/// Remember the English words of a commit. `segments` is the segmentation
-/// azooKey was fed (`None` = plain azooKey: nothing to learn).
 pub fn learn(committed: &str, segments: Option<&[Segment]>) {
     let Some(segments) = segments else {
         return;
@@ -417,7 +376,6 @@ pub fn learn(committed: &str, segments: Option<&[Segment]>) {
     }
     load_learned();
     let prefetcher = Prefetcher::global();
-    // Learned, rejected by Jev, or being checked right now: nothing to count.
     let candidates = prefetcher.undecided(words_to_learn(committed, segments));
     if candidates.is_empty() {
         return;
@@ -426,9 +384,6 @@ pub fn learn(committed: &str, segments: Option<&[Segment]>) {
     if due.is_empty() {
         return;
     }
-    // Only words Jev calls real are learned. The check runs on a background
-    // thread so a commit never waits for it; without a usable Jev nothing is
-    // learned and the words are checked again on their next commit.
     match jev_ready() {
         Some(config) => {
             let threshold = loaded().learn_word_threshold;
@@ -441,7 +396,6 @@ pub fn learn(committed: &str, segments: Option<&[Segment]>) {
     }
 }
 
-/// Store the outcome of a word check (runs on the check's thread).
 fn record_vetted(vetted: Vetted) {
     if !vetted.learned.is_empty() {
         debug_log!("learned {:?}", vetted.learned);
@@ -455,9 +409,6 @@ fn record_vetted(vetted: Vetted) {
     }
 }
 
-/// The user went back to the all-Japanese reading and committed it: unlearn
-/// or block the English words of the reading they turned down, within the
-/// first `committed_chars` characters of the buffer.
 pub fn unlearn(turned_down: &[Segment], committed_chars: usize) {
     if !loaded().learn_words {
         return;
@@ -474,7 +425,6 @@ pub fn unlearn(turned_down: &[Segment], committed_chars: usize) {
     }
 }
 
-/// Write the outcome of `Prefetcher::disown` into the word files in `dir`.
 fn record_disowned(dir: &Path, disowned: &Disowned) {
     if !disowned.forgotten.is_empty() {
         remove_lines(&dir.join(WORDS_FILENAME), &disowned.forgotten);
@@ -489,7 +439,6 @@ fn record_disowned(dir: &Path, disowned: &Disowned) {
     }
 }
 
-/// Drop the lines holding any of `words` (case-insensitive) from a word file.
 fn remove_lines(path: &Path, words: &[String]) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
@@ -502,15 +451,11 @@ fn remove_lines(path: &Path, words: &[String]) {
     let _ = std::fs::write(path, kept);
 }
 
-/// Jev is only worth waiting for when the buffer may contain English.
 pub fn looks_mixed(raw: &str) -> bool {
     raw.chars().any(|c| c.is_ascii_uppercase())
         || Prefetcher::global().may_be_english(raw)
 }
 
-/// Called after every keystroke in Kana mode: start judging in the background.
-/// Any buffer with a couple of letters is sent, so English words missing from
-/// the offline lexicon can still be found; nothing ever waits for these.
 pub fn prefetch(raw: &str) {
     if raw.chars().filter(|c| c.is_ascii_alphabetic()).count() < 2 {
         return;
@@ -525,7 +470,6 @@ pub fn prefetch(raw: &str) {
     }
 }
 
-/// For call sites outside this module that want to explain a decision.
 pub fn trace(message: &str) {
     debug_log!("{message}");
 }
@@ -561,8 +505,6 @@ pub fn feed_for(segments: &[Segment]) -> String {
         .collect()
 }
 
-/// Show English spans as typed (half-width, with word spaces) in azooKey's output.
-/// Only letters are narrowed: full-width Japanese punctuation such as "！" stays.
 pub fn display(mut candidates: Candidates, segments: &[Segment]) -> Candidates {
     let mut spans: Vec<(String, &str)> = segments
         .iter()
@@ -579,11 +521,6 @@ pub fn display(mut candidates: Candidates, segments: &[Segment]) -> Candidates {
     candidates
 }
 
-/// Segmentation to feed azooKey, or `None` for a plain azooKey feed.
-/// While typing (`settle == false`) finished judgements are used, with the
-/// offline guess filling in until Jev answers (see `Prefetcher::live`); on Space /
-/// Enter the judgement of the whole buffer is awaited when it may hold English.
-/// Any Jev API / timeout failure returns `None` so the IME stays on plain azooKey.
 fn target_segments(raw: &str, settle: bool) -> Option<Vec<Segment>> {
     let config = jev_ready()?;
     let prefetcher = Prefetcher::global();
@@ -592,8 +529,6 @@ fn target_segments(raw: &str, settle: bool) -> Option<Vec<Segment>> {
         let judgement = match prefetcher.wait(raw, config.timeout) {
             Some(Judgement::Chosen(segments)) => Judgement::Chosen(segments),
             Some(Judgement::Failed) => {
-                // Prefetch still running past the deadline: do not block typing
-                // on a second call; plain azooKey until the circuit cools down.
                 note_jev_failure("timeout waiting for prefetch");
                 return None;
             }
@@ -604,7 +539,6 @@ fn target_segments(raw: &str, settle: bool) -> Option<Vec<Segment>> {
             Judgement::Chosen(segments) if segments.iter().any(|s| s.kind == SegmentKind::En) => {
                 Some(segments)
             }
-            // Japanese-only, or API failed (already counted by monitored_judge).
             _ => None,
         };
     }
@@ -628,12 +562,6 @@ fn feed_azookey(
     })
 }
 
-/// Bring azooKey's composing text in line with the current judgement of `raw`.
-/// Returns the new candidates and segmentation (`None` = plain feed), or `None`
-/// when azooKey already holds a plain feed that needs no change.
-///
-/// Never returns `Err` for Jev problems: API errors fall back to plain azooKey
-/// so a dead gateway cannot break typing.
 pub fn sync(
     raw: &str,
     was_mixed: bool,
@@ -662,9 +590,6 @@ pub fn sync(
     }
 }
 
-/// Feed `raw` again by hand: with `segments` (English spans) or plain. For
-/// switching between the mixed and the all-Japanese reading; `None` when the
-/// IPC call failed and azooKey was left as it was.
 pub fn refeed(raw: &str, segments: Option<&[Segment]>, ipc: &mut IPCService) -> Option<Candidates> {
     match feed_azookey(ipc, raw, segments) {
         Ok(candidates) => Some(candidates),
@@ -679,8 +604,6 @@ pub fn has_english(segments: Option<&[Segment]>) -> bool {
     segments.is_some_and(|s| s.iter().any(|s| s.kind == SegmentKind::En))
 }
 
-/// The whole buffer as hiragana (F6 while English spans are fed as letters,
-/// where azooKey's reading still holds them).
 pub fn hiragana(raw: &str) -> String {
     render_offline(&as_japanese(raw))
 }
@@ -789,12 +712,9 @@ mod tests {
         assert!(looks_mixed("Google Meetno"));
         assert!(looks_mixed("henshiwaThank"));
         assert!(looks_mixed("gitpullshitara"));
-        // Japanese offline, but Jev may still call it English: wait for it.
         assert!(looks_mixed("gittoshita"));
     }
 
-    /// Talks to the running azooKey server: does it pass full-width letters through?
-    /// cargo test -p azookey-windows live_azookey -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live_azookey() {
@@ -818,8 +738,6 @@ mod tests {
         ipc.clear_text().unwrap();
     }
 
-    /// Real key from %APPDATA%\Azookey\mizuyokan.json and a real Jev call.
-    /// cargo test -p azookey-windows live_jev -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live_jev() {

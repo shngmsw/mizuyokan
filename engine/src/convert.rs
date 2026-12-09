@@ -100,9 +100,6 @@ pub(crate) fn english_surface(word: &str, original: &str) -> String {
     word.to_string()
 }
 
-/// Best offline segmentation of one run of latin letters (no spaces or punctuation).
-/// `sokuon_rule`: read a short word before its own doubled consonant as romaji
-/// (see below); off for the English reading still offered to Jev.
 fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segment> {
     if chunk.is_empty() {
         return Vec::new();
@@ -115,17 +112,11 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
     score[0] = 0;
 
     let is_en = |word: &str| -> bool { lexicon.is_en(word) };
-    // Letters that cannot be read as romaji mark words outside the lexicon
-    // ("kubernetes", "deploy") as likely English. A guess covers one leftover
-    // cluster (leftovers with only a few letters between them), extended back
-    // to the start of the letter run — not the whole chunk, so "nosettei" stays Japanese.
     let hard = hard_leftovers(chunk);
     let guess_runs: Vec<(usize, usize)> = {
         let mut runs = Vec::new();
         let mut cluster: Vec<usize> = Vec::new();
         let particle_between = |from: usize, to: usize| -> bool {
-            // Only a particle that starts immediately after the previous leftover
-            // (as in "…form wo apply"), not a letter inside the English word.
             const SPLITTERS: &[&str] = &[
                 "wo", "no", "to", "wa", "ga", "ni", "de", "mo", "tte", "kara", "made", "node",
                 "kedo",
@@ -152,7 +143,6 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
             while start > min_start && chars[start - 1].is_ascii_lowercase() {
                 start -= 1;
             }
-            // Don't absorb a particle that sits between the previous run and this word.
             for &p in PARTICLE_PREFERRED {
                 let plen = p.chars().count();
                 if start + plen <= first {
@@ -163,8 +153,6 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
                     }
                 }
             }
-            // Include a trailing pending syllable ("…ply") so the full English
-            // word is guessed, not a stump like "app" + "ly".
             let mut end = last + 1;
             while end < n
                 && chars[end].is_ascii_lowercase()
@@ -180,7 +168,6 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
         };
         for &p in &hard {
             if let Some(&prev) = cluster.last() {
-                // A large readable gap, or a particle (wo/no/to…), means a new word.
                 if p > prev + 6 || particle_between(prev + 1, p) {
                     flush(&mut cluster, &mut runs);
                 }
@@ -216,8 +203,6 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
             let typed: String = original[i..i + len].iter().collect();
             let known = lexicon.is_en_as_typed(&typed);
             if !known {
-                // Only the full leftover-containing run, never a substring or a
-                // neighbor of a known English word (which would insert a space).
                 let guessable = len >= 3
                     && guess_runs.contains(&(i, i + len))
                     && !matches!(prev_kind, Some(Kind::En))
@@ -227,15 +212,9 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
                 }
             }
             let acronym = typed.chars().all(|c| c.is_ascii_uppercase());
-            // Turned down by the user, alone or inside a guess ("reviewsh"); a
-            // capital still makes it English ("Pull").
             if !known && lexicon.hides_blocked(&typed) {
                 continue;
             }
-            // "auto|put|to": a short word whose closing consonant is doubled
-            // into the next kana (っと) is romaji, not English. Only a doubled
-            // letter: "for|your", "has|expired" stay English. A capital keeps
-            // it ("Putto").
             let last = chars[i + len - 1];
             if sokuon_rule
                 && len <= 3
@@ -253,16 +232,12 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
                 continue;
             }
             let word_hard = hard_leftovers(&word);
-            // Short stems like "set"/"get" are valid romaji too. Prefer Japanese unless
-            // more English or a particle follows ("getの", "setを"). Longer known words
-            // ("data", "your") stay English.
             let ambiguous_stem = known
                 && !acronym
                 && !PROPER.contains_key(word.as_str())
                 && !lexicon.is_learned(&word)
                 && !matches!(prev_kind, Some(Kind::En))
                 && word_hard.iter().all(|&p| p + 2 >= len);
-            // Fully readable after Japanese ("sakkiitta|you|ni" = ように): Japanese.
             if ambiguous_stem && len <= 3 && i > 0 && crate::romaji::scan(&word).1.is_empty() {
                 continue;
             }
@@ -283,7 +258,6 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
             let mut sc = if known {
                 40 + (len as i32) * 12
             } else {
-                // Prefer the full run over any Japanese reading of the same letters.
                 80 + (len as i32) * 20
             };
             if lexicon.is_learned(&word) || (known && PROPER.contains_key(word.as_str())) {
@@ -447,16 +421,12 @@ fn segment_chunk(chunk: &str, lexicon: &Lexicon, sokuon_rule: bool) -> Vec<Segme
             _ => segments.push(Segment { kind, raw, surface }),
         }
     }
-    // Piecewise kana can leave a sokuon letter behind ("あtt", "ざsし"); the
-    // options Jev sees are these surfaces, and garbled Japanese loses to English.
     for s in segments.iter_mut().filter(|s| s.kind == SegmentKind::Ja) {
         rekana(s);
     }
     segments
 }
 
-/// Read a Japanese segment's raw again as a whole when that leaves fewer
-/// letters than its piecewise kana ("ぷt" + "と" → "ぷっと").
 fn rekana(s: &mut Segment) {
     let latin = |t: &str| t.chars().filter(|c| c.is_ascii_alphabetic()).count();
     let whole = to_ime_kana(&s.raw, false);
@@ -564,7 +534,6 @@ pub fn as_japanese(raw: &str) -> Vec<Segment> {
     merge_adjacent(flipped)
 }
 
-/// Concatenate two segmentations, merging the seam when the kinds match.
 pub fn concat(mut head: Vec<Segment>, tail: Vec<Segment>) -> Vec<Segment> {
     head.extend(tail);
     merge_adjacent(head)
@@ -598,12 +567,8 @@ pub fn english_mask(segments: &[Segment]) -> Vec<bool> {
         .collect()
 }
 
-/// Whether a person could have meant this reading. Jev is easily swayed by
-/// options no one would type ("てstがとおらない", "issueをたてmasu"), so
-/// those are not offered.
 fn plausible(cand: &[Segment], lexicon: &Lexicon) -> bool {
     let known = |w: &str| lexicon.is_en(w);
-    // Fine as romaji; a final n is ん still being typed ("hen").
     let readable = |w: &str| {
         let left = crate::romaji::scan(w).1;
         left.is_empty() || (w.len() > 1 && w.ends_with('n') && left == [w.len() - 1])
@@ -622,19 +587,15 @@ fn plausible(cand: &[Segment], lexicon: &Lexicon) -> bool {
                 } else {
                     crate::romaji::scan(&lower).1
                 };
-                // "mm"/"rr" are not in the romaji table on purpose, but typed
-                // doubled they still mean っ ("purogurammingu").
                 let chars: Vec<char> = lower.chars().collect();
                 let doubled = |&p: &usize| chars.get(p + 1) == Some(&chars[p]);
                 if leftovers.iter().any(|p| !doubled(p)) {
                     return false;
                 }
                 if prev_en {
-                    // "Than|k": a lone consonant after English belongs to the word.
                     if lower.chars().all(|c| c.is_ascii_alphabetic() && !"aiueo".contains(c)) {
                         return false;
                     }
-                    // "kubernetesn|osettei": a syllable cut in half.
                     let prev = cand[i - 1].raw.to_ascii_lowercase();
                     let cut = lower.starts_with(|c: char| "aiueo".contains(c))
                         && prev.ends_with(|c: char| c.is_ascii_alphabetic() && !"aiueo".contains(c));
@@ -642,9 +603,6 @@ fn plausible(cand: &[Segment], lexicon: &Lexicon) -> bool {
                     if cut && !known(&last_word) {
                         return false;
                     }
-                    // "at|ta", "kit|te", "mecc|ha": the English side's closing
-                    // consonant belongs to the next kana (った, って, っちゃ).
-                    // Short known words are cut this way too ("set|tei").
                     let typed_upper = cand[i - 1]
                         .surface
                         .rsplit(' ')
@@ -659,8 +617,6 @@ fn plausible(cand: &[Segment], lexicon: &Lexicon) -> bool {
                 }
             }
             SegmentKind::En => {
-                // "at", "att", "kit": romaji still being typed (あっt), not an
-                // English word. A known or capitalized word is still offered.
                 if i + 1 == cand.len() {
                     if let Some(word) = seg.surface.rsplit(' ').next().filter(|w| w.is_ascii()) {
                         let w = word.to_ascii_lowercase();
@@ -680,8 +636,6 @@ fn plausible(cand: &[Segment], lexicon: &Lexicon) -> bool {
                     if !known(&w) && swallows_particle(word, &known) {
                         return false;
                     }
-                    // Lowercase and fine as romaji: unknown ("masu", "kuda") or a
-                    // short word that is also Japanese ("no", "are").
                     if (!known(&w) || w.len() <= 3)
                         && !word.starts_with(|c: char| c.is_ascii_uppercase())
                         && readable(&w)
@@ -696,10 +650,6 @@ fn plausible(cand: &[Segment], lexicon: &Lexicon) -> bool {
     true
 }
 
-/// "at|ta", "mecc|ha": the consonants closing `left` are read together with
-/// the start of `right` as one kana syllable (った, っちゃ), so the boundary
-/// runs through a syllable. A closing "n" (ん) is only counted with
-/// `count_n`: English often ends in n before a particle ("kotlin|de").
 pub(crate) fn cuts_syllable(left: &str, right: &str, count_n: bool) -> bool {
     let tail: Vec<char> = left
         .chars()
@@ -716,8 +666,6 @@ pub(crate) fn cuts_syllable(left: &str, right: &str, count_n: bool) -> bool {
     !crate::romaji::scan(&joined).1.contains(&0)
 }
 
-/// "terraformwoa|pply", "sampleco|de": the seam between English and Japanese
-/// runs through a known word.
 fn splits_known_word(left: &Segment, right: &Segment, known: &dyn Fn(&str) -> bool) -> bool {
     if left.kind == right.kind || left.kind == SegmentKind::Other || right.kind == SegmentKind::Other {
         return false;
@@ -735,9 +683,6 @@ fn splits_known_word(left: &Segment, right: &Segment, known: &dyn Fn(&str) -> bo
     })
 }
 
-/// "branchwo", "servergaochiteru", "AWSnoconsole": an English-looking start
-/// followed by a particle, all read as one unknown word. Jev tends to pick
-/// these, but English words almost never contain a particle at such a seam.
 fn swallows_particle(word: &str, known: &dyn Fn(&str) -> bool) -> bool {
     const PARTICLES: &[&str] = &["no", "ni", "wo", "ga", "de", "to", "wa", "mo", "ha", "shi"];
     let typed: Vec<char> = word.chars().collect();
@@ -747,7 +692,6 @@ fn swallows_particle(word: &str, known: &dyn Fn(&str) -> bool) -> bool {
         if !PARTICLES.iter().any(|p| rest.starts_with(p)) {
             return false;
         }
-        // Part of a known word at the end ("sample|code"), not a particle.
         let inside_known_tail = (0..=k).any(|j| {
             let tail: String = lower[j..].iter().collect();
             tail.len() >= 3 && known(&tail)
@@ -775,7 +719,6 @@ pub fn alternatives_with(raw: &str, limit: usize, lexicon: &Lexicon) -> Vec<Vec<
     let mut seen: HashSet<Vec<bool>> = HashSet::new();
     let push = |cand: Vec<Segment>, out: &mut Vec<Vec<Segment>>, seen: &mut HashSet<Vec<bool>>| {
         let cand = merge_adjacent(cand);
-        // The offline best is always offered, even when it looks odd.
         if !out.is_empty() && !plausible(&cand, lexicon) {
             return;
         }
@@ -784,8 +727,6 @@ pub fn alternatives_with(raw: &str, limit: usize, lexicon: &Lexicon) -> Vec<Vec<
         }
     };
     push(best.clone(), &mut out, &mut seen);
-    // English the sokuon rule read as romaji ("git|to"): offered like the
-    // offline best, so Jev can still pick it.
     let unruled = merge_adjacent(segment_ruled(raw, lexicon, false));
     if out.len() < limit && seen.insert(english_mask(&unruled)) {
         out.push(unruled);
@@ -815,7 +756,6 @@ pub fn alternatives_with(raw: &str, limit: usize, lexicon: &Lexicon) -> Vec<Vec<
         }
     }
 
-    // Uppercase letters usually start an English word ("henshiwaThank").
     let mut cased = Vec::new();
     let mut buf = String::new();
     let flush = |buf: &mut String, cased: &mut Vec<Segment>| {
@@ -909,32 +849,24 @@ pub fn worth_learning(word: &str) -> bool {
     if lower.len() < 2 || !lower.chars().all(|c| c.is_ascii_lowercase()) {
         return false;
     }
-    // Readable as romaji: Japanese ("ltu" = っ).
     if crate::romaji::scan(&lower).1.is_empty() {
         return false;
     }
     let chars: Vec<char> = lower.chars().collect();
     if chars.iter().all(|&c| c == chars[0]) {
-        return false; // "kk", "aaa": key mashing
+        return false;
     }
     let is_vowel = |c: char| "aeiouy".contains(c);
     if !chars.iter().any(|&c| is_vowel(c)) {
-        // Acronyms (ssh, pc, npm, https) have no vowels; longer runs are mashing.
         return chars.len() <= 5;
     }
-    // Romaji still being typed ("att" of "atta", "on" of "onaji"): a letter or
-    // two more would make it Japanese. Real words of that shape ("bot") are
-    // left out too; learning them would pull "botan" towards English.
     if pending_romaji(&lower) {
         return false;
     }
     let runs: Vec<usize> = lower.split(is_vowel).map(str::len).collect();
-    // English starts with at most three consonants (str, spl) and rarely
-    // stacks five inside a word; "dstry", "yoiunsmsrfr" do.
     runs[0] <= 3 && runs.iter().all(|&n| n <= 4)
 }
 
-/// `word` is not romaji yet, but becomes romaji with one or two more letters.
 fn pending_romaji(word: &str) -> bool {
     const LETTERS: &str = "abcdefghijklmnopqrstuvwxyz";
     LETTERS.chars().any(|a| {
@@ -1045,9 +977,6 @@ mod tests {
         }
     }
 
-    /// Small tsu, ん and syllables still being typed: every keystroke of these
-    /// is Japanese, offline and in the options Jev chooses from ("att" must
-    /// not be offered as English, or "atta" shows as "attあ").
     const SOKUON_AND_N: &[&str] = &[
         "atta", "motto", "kitte", "zutto", "chotto", "matte", "yappari", "kekkou", "sakki",
         "ippai", "konnnichiha", "kan'i", "tsukau", "xtukoshi", "ltukoshi", "ltsu", "hon",
@@ -1094,7 +1023,7 @@ mod tests {
 
     #[test]
     fn english_words_within_counts_only_the_committed_part() {
-        let segments = segment("gitpullshitara"); // [En "git pull"][Ja "shitara"]
+        let segments = segment("gitpullshitara");
         assert_eq!(english_words_within(&segments, usize::MAX), vec!["git", "pull"]);
         assert_eq!(english_words_within(&segments, 7), vec!["git", "pull"]);
         assert!(english_words_within(&segments, 6).is_empty());
@@ -1109,11 +1038,9 @@ mod tests {
         for alt in alternatives_with("gitpullshitara", 8, &lexicon) {
             assert!(!words_of(&alt).contains(&"pull".to_string()), "{}", render_offline(&alt));
         }
-        // Typed with a capital, it is still on offer.
         assert!(alternatives_with("Pullshitara", 8, &lexicon)
             .iter()
             .any(|a| a[0].kind == SegmentKind::En && a[0].raw == "Pull"));
-        // Learned and blocked: blocked wins.
         let both = Lexicon { learned: ["rebiew".to_string()].into(), blocked: ["rebiew".to_string()].into() };
         assert!(!both.is_en("rebiew") && !both.is_learned("rebiew"));
     }
@@ -1144,7 +1071,6 @@ mod tests {
             );
         }
         assert_eq!(live_convert("autoputto").surface, "あうとぷっと");
-        // Longer words and capitals keep English.
         assert_eq!(shape("gitpullshitara"), vec![en("gitpull"), ja("shitara")]);
         assert_eq!(shape("datatte"), vec![en("data"), ja("tte")]);
         assert_eq!(shape("PRwokittekudasai")[0], en("PR"));
@@ -1152,7 +1078,6 @@ mod tests {
 
     #[test]
     fn english_cut_by_the_sokuon_rule_stays_on_offer() {
-        // Offline these read as Japanese; Jev must still be able to pick the English.
         for (raw, want) in [("gittoshita", "gitとした"), ("autoputto", "あうとputと")] {
             let alts: Vec<String> = alternatives(raw, 8).iter().map(|a| render_offline(a)).collect();
             assert!(alts.contains(&want.to_string()), "{raw}: {alts:?}");
@@ -1164,7 +1089,6 @@ mod tests {
 
     #[test]
     fn merged_japanese_is_read_again_across_the_seam() {
-        // "put" flipped to Japanese is "ぷt"; joined with "to" it must read "ぷっと".
         assert_eq!(render_offline(&as_japanese("autoputto")), "あうとぷっと");
         let alts: Vec<String> = alternatives("autoputto", 8).iter().map(|a| render_offline(a)).collect();
         assert!(alts.contains(&"あうとぷっと".to_string()), "{alts:?}");
@@ -1172,7 +1096,6 @@ mod tests {
 
     #[test]
     fn english_is_still_offered_next_to_sokuon() {
-        // Known, capitalized or unreadable English stays on offer.
         let has = |raw: &str, want: &str| {
             alternatives(raw, 8).iter().any(|a| render_offline(a) == want)
         };
@@ -1181,7 +1104,6 @@ mod tests {
         assert!(has("Slackdezuttomatteta", "Slackでずっとまってた"));
         assert!(has("reviewshitemitakedoyappari", "reviewしてみたけどやっぱり"));
         assert_eq!(shape("PRwokittekudasai")[0], en("PR"));
-        // "you" after Japanese is よう, at the start it is English.
         assert!(segment("sakkiittayouni").iter().all(|s| s.kind != SegmentKind::En));
         assert_eq!(shape("yoursessionhasexpiredto")[0], en("yoursessionhasexpired"));
     }
@@ -1208,11 +1130,9 @@ mod tests {
         let alts = alternatives("henshiwaThank", 8);
         assert_eq!(alts[0], segment("henshiwaThank"));
         assert!(alts.len() <= 8);
-        // Japanese stays on offer when it reads as Japanese…
         assert!(alternatives("datatte", 8)
             .iter()
             .any(|a| a.iter().all(|s| s.kind == SegmentKind::Ja)));
-        // …but not as garbled kana ("てぁnk").
         assert!(!alts
             .iter()
             .any(|a| a.iter().all(|s| s.kind == SegmentKind::Ja)));
@@ -1255,21 +1175,20 @@ mod tests {
         assert!(words_to_learn("ふぃgmaの", &segments).is_empty());
     }
 
-    /// Words that were actually learned before the rules were tightened.
     #[test]
     fn learning_rejects_romaji_fragments_and_typos() {
         let table = [
-            ("att", false),         // "atta" still being typed
-            ("ut", false),          // "uta"…
-            ("altultu", false),     // あっっ
-            ("ltu", false),         // っ
-            ("la", false),          // ぁ
-            ("inala", false),       // いなぁ
-            ("ulotti", false),      // うぉっち
+            ("att", false),
+            ("ut", false),
+            ("altultu", false),
+            ("ltu", false),
+            ("la", false),
+            ("inala", false),
+            ("ulotti", false),
             ("ssh", true),
-            ("yoiunsmsrfr", false), // mashing
-            ("dstry", false),       // typo
-            ("on", false),          // "onaji"…
+            ("yoiunsmsrfr", false),
+            ("dstry", false),
+            ("on", false),
             ("pc", true),
         ];
         for (word, learn) in table {
