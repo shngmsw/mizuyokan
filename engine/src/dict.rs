@@ -1,5 +1,3 @@
-//! Compact JP readings + EN proper nouns (offline fallback only).
-
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 

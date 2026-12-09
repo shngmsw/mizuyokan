@@ -1,6 +1,3 @@
-# Bootstrap azooKey-Windows + mizuyokan overlay (PowerShell)
-#   ./scripts/bootstrap-fork.ps1 [-Dest <path>]
-
 param(
   [string]$Dest
 )

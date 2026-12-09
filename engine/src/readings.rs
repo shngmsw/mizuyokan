@@ -1,12 +1,3 @@
-//! Wider search for readings to offer a judge (Jev).
-//!
-//! The offline segmentation has to be conservative because it is shown as is.
-//! The options Jev chooses from do not: if the intended split is missing there,
-//! Jev cannot pick it. So this module scores every way of cutting a letter run
-//! into English words and romaji pieces and returns the best few, including
-//! boundaries the offline pass never proposes ("Zoom|dehanashimashou",
-//! "Notion|nimatomemasu").
-
 use std::collections::HashSet;
 
 use crate::{
@@ -14,15 +5,12 @@ use crate::{
     romaji::{hard_leftovers, map_commit_punct, scan, to_ime_kana},
 };
 
-/// Romaji that usually opens the Japanese right after an English word:
-/// particles, the copula and forms of する.
 const JA_AFTER_EN: &[&str] = &[
     "no", "ni", "wo", "ga", "de", "to", "wa", "ha", "mo", "tte", "kara", "made", "node", "kedo",
     "shi", "su", "sa", "se", "da", "ya", "ka", "ne", "yo", "e", "o",
 ];
 
 const MAX_WORD: usize = 24;
-/// Every piece costs something, so a run is not chopped into many tiny words.
 const PIECE_COST: i32 = -12;
 const BEAM: usize = 12;
 
@@ -35,7 +23,6 @@ enum Piece {
 #[derive(Clone)]
 struct Path {
     score: i32,
-    /// (kind, start, end) over chars of the chunk.
     pieces: Vec<(Piece, usize, usize)>,
 }
 
@@ -54,7 +41,6 @@ impl Path {
 struct Chunk<'a> {
     original: Vec<char>,
     lower: Vec<char>,
-    /// Letters that cannot be read as romaji in the context of the whole run.
     leftover: Vec<bool>,
     lexicon: &'a Lexicon,
 }
@@ -68,8 +54,6 @@ impl Chunk<'_> {
         self.lexicon.is_en(word)
     }
 
-    /// A letter in `i..j` that is not romaji, in the context of the whole run
-    /// or inside the word itself (not just its cut-off last letter).
     fn evidence(&self, i: usize, j: usize) -> bool {
         self.leftover[i..j].iter().any(|&l| l)
             || scan(&self.word(i, j)).1.iter().any(|&p| p + 1 < j - i)
@@ -84,7 +68,6 @@ impl Chunk<'_> {
         let typed = &self.original[i..j];
         let typed_word: String = typed.iter().collect();
         let known = self.lexicon.is_en_as_typed(&typed_word);
-        // Turned down by the user, alone or inside an unknown word ("reviewsh").
         if !known && self.lexicon.hides_blocked(&typed_word) {
             return None;
         }
@@ -97,7 +80,6 @@ impl Chunk<'_> {
         } else if evidence {
             10 + len
         } else {
-            // Reads fine as romaji ("make", "no"): possible, but never likely.
             -8
         };
         if typed[0].is_ascii_uppercase() {
@@ -123,8 +105,6 @@ impl Chunk<'_> {
         if let Some((s, e)) = after {
             let starts_vowel = "aiueo".contains(self.lower[i]);
             let en_ends_consonant = !"aiueon".contains(self.lower[e - 1]);
-            // "Zoomd|ehana": a syllable cut in half is not a word boundary,
-            // unless the English word is known ("review|onegai").
             if starts_vowel && en_ends_consonant && !self.known(&self.word(s, e)) {
                 return None;
             }
@@ -149,7 +129,6 @@ impl Chunk<'_> {
                 for j in i + 1..=(i + MAX_WORD).min(n) {
                     let en_ok = match last {
                         Some(Piece::En) => {
-                            // Two English words in a row only when both are known.
                             let prev = path.pieces.last().unwrap();
                             self.known(&self.word(prev.1, prev.2)) && self.known(&self.word(i, j))
                         }
@@ -243,8 +222,6 @@ enum Item {
     Other(char),
 }
 
-/// Up to `limit` readings of `raw`, best first. Letter runs that have no
-/// reading at all (only possible for unreadable leftovers) are kept as typed.
 pub(crate) fn readings(raw: &str, lexicon: &Lexicon, limit: usize) -> Vec<Vec<Segment>> {
     let mut items = Vec::new();
     let mut buf = String::new();
@@ -276,7 +253,6 @@ pub(crate) fn readings(raw: &str, lexicon: &Lexicon, limit: usize) -> Vec<Vec<Se
     }
     flush(&mut buf, &mut items);
 
-    // Best reading of every run, then single-run variants by how little they lose.
     let mut picks: Vec<(i32, Vec<usize>)> = vec![(0, vec![0; items.len()])];
     for (idx, item) in items.iter().enumerate() {
         if let Item::Letters(found) = item {
